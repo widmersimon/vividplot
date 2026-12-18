@@ -32,7 +32,7 @@ from plotnine.scales.scales import Scales as _Scales
 from plotnine.scales.scales import scale_type as _scale_type
 from plotnine.stats.stat import stat as _stat
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 # ---------------------------------------------------------------- colors
 BLUE, PURPLE, TURQUOISE, RED = "#1C6AF9", "#6D1EA8", "#0E9496", "#FF2B56"
@@ -979,6 +979,7 @@ def _venn(sets, n, *, colors, show, proportional, alpha, lw, title, decimals):
                   (np.array([-0.55, 0.55, 0]), np.array([0.32, 0.32, -0.63])))
     cx, cy = cx - (cx.min() + cx.max()) / 2 - (rr[cx.argmax()] - rr[cx.argmin()]) / 2 * 0, cy - cy.mean()
     gx, gy, inside, cell, edge = _regions(cx, cy, rr)
+    grid_in = inside
     # how far the drawn areas are from the counts, as a share of all elements
     off = None
     if proportional:
@@ -997,36 +998,138 @@ def _venn(sets, n, *, colors, show, proportional, alpha, lw, title, decimals):
     p = ggplot()
     for i in range(n):
         p = p + geom_polygon(aes("x", "y"), circ[circ.s == str(i)], fill=pal[i], color=pal[i], **look)
-    labs_ = []
+    # ---- labels: inside their region if they fit, else outside with a line
+    small = _THEME.get("base_size", 8) - 1
+    fig_w, fig_h = 3.5, 3.0                      # the default figure size, in inches
+
+    def box(x, y, text, size, ha="center", va="center", k=1.0):
+        lines = text.split("\n")
+        w = max(len(t) for t in lines) * 0.56 * size / 72 / k + 0.03 / k
+        h = len(lines) * 1.2 * size / 72 / k + 0.03 / k
+        x0 = x - w / 2 if ha == "center" else x if ha == "left" else x - w
+        y0 = y - h / 2 if va == "center" else y if va == "bottom" else y - h
+        return np.array([x0, y0, x0 + w, y0 + h])
+
+    def corners(bx, m=5):
+        xs, ys = np.meshgrid(np.linspace(bx[0], bx[2], m), np.linspace(bx[1], bx[3], m))
+        return xs.ravel(), ys.ravel()
+
+    def in_circles(x, y):
+        return np.sqrt((x[:, None] - cx) ** 2 + (y[:, None] - cy) ** 2) < rr
+
+    def clash(b1, b2, gap=0.02):
+        return not (b1[2] + gap < b2[0] or b2[2] + gap < b1[0] or b1[3] + gap < b2[1] or b2[3] + gap < b1[1])
+
+    mx, my = cx.mean(), cy.mean()
+    texts = []
     for c in combos:
         if count[c] == 0 and proportional:
             continue
-        here = np.all(inside == np.array(c), axis=1)
-        if not here.any():
-            _warnings.warn(f"venn{n}: no room for the overlap {'&'.join(n_ for n_, b in zip(names, c) if b)} "
-                           f"({count[c]})", stacklevel=3)
-            continue
-        k = np.argmax(np.where(here, edge, -1))
         pct = f"{100 * count[c] / total:.{decimals}f}%"
-        text = {"count": f"{count[c]:,}", "percent": pct, "both": f"{count[c]:,}\n({pct})"}[show]
-        labs_.append((gx[k], gy[k], text))
-    lab = pd.DataFrame(labs_, columns=["x", "y", "l"])
-    small = _THEME.get("base_size", 8) - 1
-    p = p + globals()["geom_text"](aes("x", "y", label="l"), lab, color=INK, size=small, lineheight=1.1)
-    mx, my = cx.mean(), cy.mean()
-    nm = []
-    for i in range(n):
-        vx, vy = cx[i] - mx, cy[i] - my
-        if np.hypot(vx, vy) < 1e-9:
-            vx, vy = 0, 1
-        u = np.array([vx, vy]) / np.hypot(vx, vy)
-        x, y = cx[i] + u[0] * (rr[i] + 0.1), cy[i] + u[1] * (rr[i] + 0.1)
-        nm.append((x, y, f"{names[i]} ({int(size[i]):,})", "left" if u[0] > 0.3 else "right" if u[0] < -0.3 else "center",
-                   "bottom" if u[1] > 0.3 else "top" if u[1] < -0.3 else "center"))
-    for x, y, l, ha, va in nm:
+        texts.append((c, {"count": f"{count[c]:,}", "percent": pct, "both": f"{count[c]:,}\n({pct})"}[show]))
+    name_txt = [f"{names[i]} ({int(size[i]):,})" for i in range(n)]
+
+    k = min(fig_w - 0.4, fig_h - 0.4) / (2 * (max(np.abs(cx).max(), np.abs(cy).max()) + rr.max() + 0.6))
+    for _ in range(3):                           # the scale depends on what lies outside
+        names_out = []
+        for i in range(n):
+            vx, vy = cx[i] - mx, cy[i] - my
+            if np.hypot(vx, vy) < 1e-9:
+                vx, vy = 0, 1
+            u = np.array([vx, vy]) / np.hypot(vx, vy)
+            x, y = cx[i] + u[0] * (rr[i] + 0.08), cy[i] + u[1] * (rr[i] + 0.08)
+            ha = "left" if u[0] > 0.3 else "right" if u[0] < -0.3 else "center"
+            va = "bottom" if u[1] > 0.3 else "top" if u[1] < -0.3 else "center"
+            names_out.append((x, y, name_txt[i], ha, va, box(x, y, name_txt[i], small + 1, ha, va, k)))
+        taken = [nb[5] for nb in names_out]
+        inside, outside, c_of = [], [], {}
+        for c, text in texts:
+            here = np.all(grid_in == np.array(c), axis=1)
+            ok = False
+            if here.any():
+                order = np.argsort(-np.where(here, edge, -1))[:40]
+                for j in order:
+                    if not here[j]:
+                        break
+                    bx = box(gx[j], gy[j], text, small, k=k)
+                    px, py = corners(bx)
+                    if np.all(np.all(in_circles(px, py) == np.array(c), axis=1)):
+                        inside.append((gx[j], gy[j], text))
+                        taken.append(bx)
+                        ok = True
+                        break
+            if not ok:
+                if here.any():
+                    j = np.argmax(np.where(here, edge, -1))
+                    ax_, ay_ = gx[j], gy[j]
+                else:                            # no room at all: point at where the circles meet
+                    sel = [i for i in range(n) if c[i]]
+                    ax_, ay_ = cx[sel].mean(), cy[sel].mean()
+                outside.append((ax_, ay_, text))
+                c_of[text] = c
+        placed = []
+
+        def cross(p1, p2, q1, q2):
+            d = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            return (d(p1, p2, q1) * d(p1, p2, q2) < 0) and (d(q1, q2, p1) * d(q1, q2, p2) < 0)
+
+        for ax_, ay_, text in outside:
+            best = None
+            for ang in np.radians(np.arange(0, 360, 10)):
+                t = np.linspace(0, 3.5, 351)
+                rx, ry = ax_ + t * np.cos(ang), ay_ + t * np.sin(ang)
+                free = ~in_circles(rx, ry).any(axis=1)
+                if not free.any():
+                    continue
+                t_out = t[np.argmax(free)]
+                ha = "left" if np.cos(ang) > 0.25 else "right" if np.cos(ang) < -0.25 else "center"
+                va = "bottom" if np.sin(ang) > 0.25 else "top" if np.sin(ang) < -0.25 else "center"
+                for rad in np.arange(0.06, 1.6, 0.06):
+                    x, y = ax_ + (t_out + rad) * np.cos(ang), ay_ + (t_out + rad) * np.sin(ang)
+                    bx = box(x, y, text, small, ha, va, k)
+                    px, py = corners(bx)
+                    if in_circles(px, py).any() or any(clash(bx, o) for o in taken):
+                        continue
+                    ex, ey = min(max(ax_, bx[0]), bx[2]), min(max(ay_, bx[1]), bx[3])
+                    length = np.hypot(ex - ax_, ey - ay_)
+                    hits = sum(cross((ax_, ay_), (ex, ey), (q[0], q[1]), (q[8], q[9])) for q in placed)
+                    # part of the line that runs through circles the region is not in
+                    sx, sy = np.linspace(ax_, ex, 30), np.linspace(ay_, ey, 30)
+                    other = np.any(in_circles(sx, sy) & ~np.array(c_of[text], bool), axis=1).mean()
+                    through = any(np.any((sx > o[0] - 0.02) & (sx < o[2] + 0.02) & (sy > o[1] - 0.02)
+                                         & (sy < o[3] + 0.02)) for o in taken)
+                    score = length + 1.5 * hits + 0.8 * other * length + 3.0 * through
+                    if best is None or score < best[0]:
+                        best = (score, (ax_, ay_, x, y, text, ha, va, bx, ex, ey))
+                    break                        # nearest free spot on this ray is enough
+            if best is None:                     # give up nicely: far out, no clash check
+                base = np.arctan2(ay_ - my, ax_ - mx)
+                x, y = ax_ + 2.6 * np.cos(base), ay_ + 2.6 * np.sin(base)
+                bx = box(x, y, text, small, k=k)
+                done = (ax_, ay_, x, y, text, "center", "center", bx,
+                        min(max(ax_, bx[0]), bx[2]), min(max(ay_, bx[1]), bx[3]))
+            else:
+                done = best[1]
+            taken.append(done[7])
+            placed.append(done)
+        allb = np.array(taken + [[cx.min() - rr.max(), cy.min() - rr.max(), cx.max() + rr.max(), cy.max() + rr.max()]])
+        ext = (allb[:, 0].min(), allb[:, 1].min(), allb[:, 2].max(), allb[:, 3].max())
+        k_new = min((fig_w - 0.3) / (ext[2] - ext[0]), (fig_h - 0.45) / (ext[3] - ext[1]))
+        if abs(k_new - k) / k < 0.05:
+            break
+        k = k_new
+    if inside:
+        lab = pd.DataFrame(inside, columns=["x", "y", "l"])
+        p = p + globals()["geom_text"](aes("x", "y", label="l"), lab, color=INK, size=small, lineheight=1.1)
+    for ax_, ay_, x, y, text, ha, va, bx, ex, ey in placed:   # the line ends on the label's box
+        p = (p + annotate("segment", x=ax_, y=ay_, xend=ex, yend=ey, color="#777777", size=0.25 * _PT)
+             + annotate("point", x=ax_, y=ay_, color="#777777", size=0.6)
+             + annotate("text", x=x, y=y, label=text, ha=ha, va=va, color=INK, size=small, lineheight=1.1))
+    for x, y, l, ha, va, _b in names_out:
         p = p + annotate("text", x=x, y=y, label=l, ha=ha, va=va, color=INK, size=small + 1)
-    span = max(cx.max() + rr.max(), -(cx.min() - rr.max()), cy.max() + rr.max(), -(cy.min() - rr.max())) + 0.45
-    p = (p + coord_fixed(1, xlim=(-span - 0.5, span + 0.5), ylim=(-span, span))
+    pad = 0.05
+    xl, yl = (ext[0] - pad, ext[2] + pad), (ext[1] - pad, ext[3] + pad)
+    p = (p + coord_fixed(1, xlim=xl, ylim=yl, expand=False)
          + _p9.theme(axis_line=element_blank(), axis_ticks=element_blank(), axis_text=element_blank(),
                      axis_title=element_blank())
          + labs(title=title))

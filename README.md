@@ -5,7 +5,7 @@ command returns a plot that you can extend with `+`, combine with `|` and `/`,
 and save as PDF, SVG or PNG. Built on plotnine (the Python version of ggplot2);
 the Roboto font is included.
 
-This file describes version 0.6.0. For the options of any command, run
+This file describes version 0.6.1. For the options of any command, run
 `help(vp.box)` (or any other command name).
 
 ## Contents
@@ -110,6 +110,8 @@ vp.volcano(top_table, label="site", fc_cut=0.58)
   one is off by more than 5% of all elements, and `p.area_error` gives the
   largest difference. For many or awkward overlaps, `vp.upset` is exact.
   `p.counts` holds the region counts.
+  A number too large for its region is written beside the diagram, joined to
+  its region by a thin line, clear of the circles and the other labels.
 - **UpSet**: each bar counts the identifiers found in exactly that combination
   of sets.
 - **Volcano** also reads limma `topTable` output directly (`logFC`,
