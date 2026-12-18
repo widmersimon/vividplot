@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vividplot"
+dynamic = ["version"]
+description = "Publication-style plots in the Vivid color scheme, with ggplot2 logic (built on plotnine)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "plotnine>=0.15",
+    "matplotlib>=3.8",
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "scipy>=1.10",
+]
+
+[tool.setuptools]
+packages = ["vividplot"]
+
+[tool.setuptools.dynamic]
+version = {attr = "vividplot.__version__"}
+
+[tool.setuptools.package-data]
+vividplot = ["fonts/*.ttf", "fonts/LICENSE.txt"]
