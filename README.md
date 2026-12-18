@@ -5,7 +5,7 @@ command returns a plot that you can extend with `+`, combine with `|` and `/`,
 and save as PDF, SVG or PNG. Built on plotnine (the Python version of ggplot2);
 the Roboto font is included.
 
-This file describes version 0.5.1. For the options of any command, run
+This file describes version 0.6.0. For the options of any command, run
 `help(vp.box)` (or any other command name).
 
 ## Contents
@@ -40,7 +40,7 @@ In a notebook, `p` on its own line shows the plot.
   `line`, `bar`, `box`, `violin`, `hist`, `density`, `umap`, `volcano`.
 - **Wide table** (e.g. sites in rows, samples in columns): `heatmap`,
   `clustermap`, `pca`.
-- **Sets**: `upset` takes a dict of sets or a True/False table.
+- **Sets**: `upset`, `venn2` and `venn3` take a dict of sets or a True/False table.
 
 Column names may contain spaces and symbols, e.g. `y="CV (%)"`.
 
@@ -58,6 +58,7 @@ Column names may contain spaces and symbols, e.g. `y="CV (%)"`.
 | `vp.heatmap(table)` | Heatmap with square cells, no clustering | `label`, `center` (0 when values have both signs) |
 | `vp.clustermap(table)` | Clustered heatmap with trees and a group bar | `scale=None` (`"row"`, `"col"`), `method="average"`, `metric="euclidean"`, `col_groups`, `group_colors`, `row_labels="auto"`, `cluster_rows=True`, `cluster_cols=True`, `tree_size=3` |
 | `vp.pca(table, hue)` | PCA, variance explained in the axis labels | `pcs=(1, 2)`, `samples="columns"`, `scale=False`, `labels=False` |
+| `vp.venn2(sets)`, `vp.venn3(sets)` | Proportional Venn diagram of 2 or 3 sets | `show="count"` (`"percent"`, `"both"`), `proportional=True`, `colors`, `alpha`, `lw` |
 | `vp.upset(sets)` | Exclusive overlaps of sets | `max_bars=20`, `min_size=1`, `sort="size"` (or `"degree"`), `color`, `show_counts=True` |
 | `vp.umap(df, hue=...)` | UMAP or t-SNE from ready coordinates | `x="UMAP1"`, `y="UMAP2"`, `labels=True`, `size=1` |
 | `vp.volcano(df)` | Volcano plot: up red, down blue, rest gray | `fc="log2fc"`, `p="padj"`, `label`, `fc_cut=1`, `p_cut=0.05`, `top=3` |
@@ -72,6 +73,7 @@ vp.density(df, x="RT", hue="Run", alpha=0)
 vp.clustermap(table, scale="row", col_groups=conditions, label="z-score")
 vp.pca(table, hue=conditions, pcs=(1, 3))
 vp.upset({"TiO2": ids1, "PolyTi": ids2, "IMAC": ids3}, sort="degree")
+vp.venn3({"TiO2": ids1, "PolyTi": ids2, "IMAC": ids3}, show="both")
 vp.volcano(top_table, label="site", fc_cut=0.58)
 ```
 
@@ -101,6 +103,13 @@ vp.volcano(top_table, label="site", fc_cut=0.58)
   `p.explained_variance` holds the percentages of all components.
   `scale=True` also scales each site to unit variance. All points are circles;
   groups differ by color.
+- **Venn diagrams** take the same input as `vp.upset`. The numbers in the regions
+  count elements in exactly that region and are always exact. Circle areas match
+  the set sizes. With two sets, the overlap area is exact too. With three, the
+  overlap areas are fitted as closely as circles allow: a warning appears when
+  one is off by more than 5% of all elements, and `p.area_error` gives the
+  largest difference. For many or awkward overlaps, `vp.upset` is exact.
+  `p.counts` holds the region counts.
 - **UpSet**: each bar counts the identifiers found in exactly that combination
   of sets.
 - **Volcano** also reads limma `topTable` output directly (`logFC`,

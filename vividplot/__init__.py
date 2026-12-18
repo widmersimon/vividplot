@@ -8,7 +8,7 @@
     vp.box(df, x="Dose", y="CV") + vp.geom_hline(yintercept=20)     add to it
 
 Short functions: scatter, line, bar, box, violin, hist, density, heatmap,
-clustermap, pca, upset, umap, volcano. Each returns a ggplot, so anything from plotnine (the Python port of
+clustermap, pca, upset, venn2, venn3, umap, volcano. Each returns a ggplot, so anything from plotnine (the Python port of
 ggplot2) can be added with `+`, and plots combine with `|` and `/`.
 The full grammar is here too: vp.ggplot(df, vp.aes(...)) + vp.geom_boxplot().
 
@@ -32,7 +32,7 @@ from plotnine.scales.scales import Scales as _Scales
 from plotnine.scales.scales import scale_type as _scale_type
 from plotnine.stats.stat import stat as _stat
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 
 # ---------------------------------------------------------------- colors
 BLUE, PURPLE, TURQUOISE, RED = "#1C6AF9", "#6D1EA8", "#0E9496", "#FF2B56"
@@ -883,6 +883,180 @@ def upset(sets, *, min_size=1, max_bars=20, sort="size", color=BLUE, show_counts
     w = 0.22 * (m + 0.6 + smax * kw + 2) + 0.15 * max(map(len, order)) + 0.4
     h = 0.22 * (k + bar_height + 2.5) + 0.5
     return p + _p9.theme(figure_size=(min(max(w, 3), 7.2), max(h, 2.2)))
+
+
+# ---------------------------------------------------------------- venn diagrams
+def _membership(sets, n):
+    if isinstance(sets, pd.DataFrame):
+        member = sets.astype(bool)
+    else:
+        sets = {str(k): set(v) for k, v in sets.items()}
+        ids = sorted(set().union(*sets.values()), key=str)
+        member = pd.DataFrame({k: [i in v for i in ids] for k, v in sets.items()}, index=ids)
+    if member.shape[1] != n:
+        raise ValueError(f"venn{n} needs exactly {n} sets, got {member.shape[1]}")
+    if (member.sum() == 0).any():
+        raise ValueError("every set needs at least one element")
+    return member[member.any(axis=1)]
+
+
+def _lens(d, r1, r2):
+    """Area where two circles overlap."""
+    if d >= r1 + r2:
+        return 0.0
+    if d <= abs(r1 - r2):
+        return np.pi * min(r1, r2) ** 2
+    a = r1 ** 2 * np.arccos((d * d + r1 * r1 - r2 * r2) / (2 * d * r1))
+    b = r2 ** 2 * np.arccos((d * d + r2 * r2 - r1 * r1) / (2 * d * r2))
+    return a + b - 0.5 * np.sqrt((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2))
+
+
+def _distance(r1, r2, area):
+    """Distance between two circle centres whose overlap has this area."""
+    from scipy.optimize import brentq
+    if area <= 0:
+        return r1 + r2 + 0.04 * max(r1, r2)
+    if area >= np.pi * min(r1, r2) ** 2 * 0.999:
+        return abs(r1 - r2)
+    return brentq(lambda d: _lens(d, r1, r2) - area, abs(r1 - r2) + 1e-9, r1 + r2 - 1e-9)
+
+
+def _regions(cx, cy, rr, n=260):
+    """Grid over the circles: which circles each point lies in, its cell area, and
+    its distance to the nearest circle edge."""
+    pad = 0.02
+    x0, x1 = min(cx - rr) - pad, max(cx + rr) + pad
+    y0, y1 = min(cy - rr) - pad, max(cy + rr) + pad
+    gx, gy = np.meshgrid(np.linspace(x0, x1, n), np.linspace(y0, y1, n))
+    gx, gy = gx.ravel(), gy.ravel()
+    dist = np.sqrt((gx[:, None] - cx) ** 2 + (gy[:, None] - cy) ** 2)
+    inside = dist < rr
+    cell = (x1 - x0) / (n - 1) * (y1 - y0) / (n - 1)
+    edge = np.abs(dist - rr).min(axis=1)
+    return gx, gy, inside, cell, edge
+
+
+def _venn(sets, n, *, colors, show, proportional, alpha, lw, title, decimals):
+    member = _membership(sets, n)
+    names = list(member.columns)
+    combos = [tuple(bool(b) for b in c) for c in
+              ([(1, 0), (0, 1), (1, 1)] if n == 2 else
+               [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1)])]
+    key = member.apply(lambda r: tuple(bool(x) for x in r), axis=1)
+    count = {c: int((key == c).sum()) for c in combos}
+    total = len(member)
+    size = member.sum().to_numpy(float)
+    if proportional:
+        rr = np.sqrt(size / size.max())                       # largest circle has radius 1
+        unit = np.pi / size.max()                              # area per element
+        pair = lambda i, j: member.iloc[:, i].mul(member.iloc[:, j]).sum() * unit
+        if n == 2:
+            d = _distance(rr[0], rr[1], pair(0, 1))
+            cx, cy = np.array([-d / 2, d / 2]), np.zeros(2)
+        else:
+            from scipy.optimize import minimize
+            d0 = np.array([_distance(rr[0], rr[1], pair(0, 1)), _distance(rr[0], rr[2], pair(0, 2)),
+                           _distance(rr[1], rr[2], pair(1, 2))])
+            target = np.array([count[c] for c in combos]) * unit
+
+            def place(ds):
+                ab, ac, bc = np.abs(ds)
+                x = (ab ** 2 + ac ** 2 - bc ** 2) / (2 * ab) if ab > 0 else 0
+                y = np.sqrt(max(ac ** 2 - x ** 2, 0))
+                return np.array([0, ab, x]), np.array([0, 0, -y])
+
+            def miss(ds, grid=120):
+                cx, cy = place(ds)
+                _, _, inside, cell, _ = _regions(cx, cy, rr, grid)
+                got = np.array([np.all(inside == np.array(c), axis=1).sum() * cell for c in combos])
+                return np.sum((got - target) ** 2)
+
+            best = minimize(miss, d0, method="Nelder-Mead", options={"xatol": 1e-3, "fatol": 1e-6, "maxiter": 300})
+            cx, cy = place(best.x if best.fun < miss(d0) else d0)
+    else:
+        rr = np.ones(n)
+        cx, cy = ((np.array([-0.55, 0.55]), np.zeros(2)) if n == 2 else
+                  (np.array([-0.55, 0.55, 0]), np.array([0.32, 0.32, -0.63])))
+    cx, cy = cx - (cx.min() + cx.max()) / 2 - (rr[cx.argmax()] - rr[cx.argmin()]) / 2 * 0, cy - cy.mean()
+    gx, gy, inside, cell, edge = _regions(cx, cy, rr)
+    # how far the drawn areas are from the counts, as a share of all elements
+    off = None
+    if proportional:
+        unit = np.pi / size.max()
+        drawn = {c: np.all(inside == np.array(c), axis=1).sum() * cell / unit for c in combos}
+        off = max(abs(drawn[c] - count[c]) for c in combos) / total
+        if off > 0.05:
+            _warnings.warn(f"venn{n}: an overlap area is off by up to {off:.0%} of all elements; three "
+                           "circles cannot show these counts exactly. The numbers are exact; "
+                           "for exact areas use vp.upset()", stacklevel=3)
+    pal = list(colors) if colors is not None else VIVID[:n]
+    t = np.linspace(0, 2 * np.pi, 361)
+    circ = pd.concat([pd.DataFrame({"x": cx[i] + rr[i] * np.cos(t), "y": cy[i] + rr[i] * np.sin(t), "s": str(i)})
+                      for i in range(n)])
+    look = _look(alpha, lw)
+    p = ggplot()
+    for i in range(n):
+        p = p + geom_polygon(aes("x", "y"), circ[circ.s == str(i)], fill=pal[i], color=pal[i], **look)
+    labs_ = []
+    for c in combos:
+        if count[c] == 0 and proportional:
+            continue
+        here = np.all(inside == np.array(c), axis=1)
+        if not here.any():
+            _warnings.warn(f"venn{n}: no room for the overlap {'&'.join(n_ for n_, b in zip(names, c) if b)} "
+                           f"({count[c]})", stacklevel=3)
+            continue
+        k = np.argmax(np.where(here, edge, -1))
+        pct = f"{100 * count[c] / total:.{decimals}f}%"
+        text = {"count": f"{count[c]:,}", "percent": pct, "both": f"{count[c]:,}\n({pct})"}[show]
+        labs_.append((gx[k], gy[k], text))
+    lab = pd.DataFrame(labs_, columns=["x", "y", "l"])
+    small = _THEME.get("base_size", 8) - 1
+    p = p + globals()["geom_text"](aes("x", "y", label="l"), lab, color=INK, size=small, lineheight=1.1)
+    mx, my = cx.mean(), cy.mean()
+    nm = []
+    for i in range(n):
+        vx, vy = cx[i] - mx, cy[i] - my
+        if np.hypot(vx, vy) < 1e-9:
+            vx, vy = 0, 1
+        u = np.array([vx, vy]) / np.hypot(vx, vy)
+        x, y = cx[i] + u[0] * (rr[i] + 0.1), cy[i] + u[1] * (rr[i] + 0.1)
+        nm.append((x, y, f"{names[i]} ({int(size[i]):,})", "left" if u[0] > 0.3 else "right" if u[0] < -0.3 else "center",
+                   "bottom" if u[1] > 0.3 else "top" if u[1] < -0.3 else "center"))
+    for x, y, l, ha, va in nm:
+        p = p + annotate("text", x=x, y=y, label=l, ha=ha, va=va, color=INK, size=small + 1)
+    span = max(cx.max() + rr.max(), -(cx.min() - rr.max()), cy.max() + rr.max(), -(cy.min() - rr.max())) + 0.45
+    p = (p + coord_fixed(1, xlim=(-span - 0.5, span + 0.5), ylim=(-span, span))
+         + _p9.theme(axis_line=element_blank(), axis_ticks=element_blank(), axis_text=element_blank(),
+                     axis_title=element_blank())
+         + labs(title=title))
+    p.area_error = off  # largest area mismatch, as a share of all elements (None if not proportional)
+    p.counts = {"&".join(n_ for n_, b in zip(names, c) if b): count[c] for c in combos}
+    return p
+
+
+def venn2(sets, *, colors=None, show="count", proportional=True, alpha=None, lw=None, title=None, decimals=1):
+    """Venn diagram of two sets with circle and overlap areas proportional to the counts.
+
+    sets          {"TiO2": ids, "PolyTi": ids} or a True/False table with 2 columns
+    show          "count", "percent" (of all elements) or "both"
+    proportional  False draws equal circles
+    """
+    return _venn(sets, 2, colors=colors, show=show, proportional=proportional, alpha=alpha, lw=lw,
+                 title=title, decimals=decimals)
+
+
+def venn3(sets, *, colors=None, show="count", proportional=True, alpha=None, lw=None, title=None, decimals=1):
+    """Venn diagram of three sets. Circle areas match the set sizes; overlap areas are
+    fitted as closely as three circles allow (a warning says when they are off by more
+    than 5% of all elements). The numbers written in the regions are always exact.
+
+    sets          {"TiO2": ids, "PolyTi": ids, "IMAC": ids} or a True/False table with 3 columns
+    show          "count", "percent" (of all elements) or "both"
+    proportional  False draws equal circles
+    """
+    return _venn(sets, 3, colors=colors, show=show, proportional=proportional, alpha=alpha, lw=lw,
+                 title=title, decimals=decimals)
 
 
 # ---------------------------------------------------------------- recipes
