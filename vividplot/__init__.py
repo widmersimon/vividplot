@@ -32,7 +32,7 @@ from plotnine.scales.scales import Scales as _Scales
 from plotnine.scales.scales import scale_type as _scale_type
 from plotnine.stats.stat import stat as _stat
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 # ---------------------------------------------------------------- colors
 BLUE, PURPLE, TURQUOISE, RED = "#1C6AF9", "#6D1EA8", "#0E9496", "#FF2B56"
@@ -115,6 +115,22 @@ def _font():
     return next((n for n in ("Roboto", "Arial", "Helvetica", "Liberation Sans") if n in have), "DejaVu Sans")
 
 
+class _AutoSize(tuple):
+    """The default figure size, told apart from one the user sets: it grows with facets."""
+
+
+def _wrap(text, width=28):
+    """Break a long label at _ - . or spaces, so it fits above or beside a panel."""
+    import re
+    out, line = [], ""
+    for part in re.split(r"(?<=[_\-\. ])", str(text)):
+        if line and len(line) + len(part) > width:
+            out.append(line)
+            line = ""
+        line += part
+    return "\n".join(out + [line])
+
+
 class _Square(float):
     """The default aspect ratio of 1, told apart from one the user sets."""
 
@@ -123,11 +139,12 @@ class theme_vivid(_p9.theme_classic):
     """Open frame, 8 pt text, square plot area (square=False to switch off).
     In heatmaps each cell is square instead, unless you set aspect_ratio."""
 
-    def __init__(self, base_size=8, square=True, width=3.5, height=3.0, base_family=None):
+    def __init__(self, base_size=8, square=True, width=None, height=None, base_family=None):
         super().__init__(base_size=base_size, base_family=base_family or _font())
         small = base_size - 1
         self += _p9.theme(
-            figure_size=(width, height), dpi=200,
+            figure_size=(_AutoSize((3.5, 3.0)) if width is None and height is None
+                         else (width or 3.5, height or 3.0)), dpi=200,
             text=element_text(color=INK, size=base_size),
             axis_title=element_text(size=base_size), axis_text=element_text(size=small, color=INK),
             axis_line=element_line(color=INK, size=0.4), axis_ticks=element_line(color=INK, size=0.4),
@@ -137,6 +154,7 @@ class theme_vivid(_p9.theme_classic):
             legend_title=element_text(size=small), legend_text=element_text(size=small),
             legend_key_size=9, legend_background=element_blank(),
             strip_background=element_blank(), strip_text=element_text(size=base_size, ha="left"),
+            strip_text_y=element_text(size=base_size, angle=0, ha="left", va="center"),
             panel_background=element_blank(), plot_background=element_blank(),
         )
         if square:
@@ -366,8 +384,33 @@ class ggplot(_p9.ggplot):
             self += scale_y_continuous(expand=(0, 0, 0.05, 0))
         self.scales.__class__ = _VividScales
         self.scales._pairs = pairs
+        if not isinstance(self.facet, _p9.facet_null):
+            lab = self.facet.labeller
+            if all(getattr(lab, k, None) in (None, "label_value") for k in ("rows", "cols")):
+                self.facet.labeller = _p9.labeller(rows=_wrap, cols=_wrap)
         super()._build()
         self._set_aspect()
+        self._set_size()
+
+    def _set_size(self):
+        """Let a figure with facets grow with its panels, unless a size was set."""
+        size = self.theme.getp("figure_size")
+        if not isinstance(size, _AutoSize) or isinstance(self.facet, _p9.facet_null):
+            return
+        lay = self._build_objs.layout.layout
+        nrow, ncol = int(lay["ROW"].max()), int(lay["COL"].max())
+        panel = 1.6 if max(nrow, ncol) > 1 else 2.6
+        extra_w = 1.0  # axis text and title
+        if isinstance(self.facet, _p9.facet_grid) and self.facet.rows:
+            longest = max(max(len(x) for x in _wrap(v).split("\n"))
+                          for r in self.facet.rows for v in self.data[r].dropna().unique()) if self.data is not None else 10
+            extra_w += 0.07 * longest  # row labels beside the panels
+        legend = any(a in self.mapping or any(a in lay_.mapping for lay_ in self.layers)
+                     for a in ("color", "fill", "shape"))
+        extra_w += 1.0 if legend else 0
+        width = min(7.2, extra_w + ncol * panel)
+        height = min(9.5, 0.9 + nrow * (panel + 0.25))
+        self.theme += _p9.theme(figure_size=(width, height))
 
     def _set_aspect(self):
         """Square cells for heatmaps; coord_fixed() and user settings win."""
@@ -447,8 +490,7 @@ def _finish(p, title, xlabel, ylabel, facet, colors=None):
     if facet:
         n = p.data[facet].nunique()
         nc = min(n, 4)
-        p = (p + facet_wrap(facet, ncol=nc)
-             + _p9.theme(figure_size=(max(3.5, 1.9 * nc + 0.9), 2.1 * -(-n // nc) + 0.4)))
+        p = p + facet_wrap(facet, ncol=nc)
         if facet in (p.mapping.get("color"), p.mapping.get("fill")):  # named above each panel
             p = p + _p9.theme(legend_position="none")
     return p
